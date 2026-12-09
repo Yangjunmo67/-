@@ -90,6 +90,30 @@ def recruitment_embed(guild_id):
     return embed
 
 
+async def refresh_recruitment_message(guild_id):
+    state = guild_data_for(guild_id)
+    channel_id = state.get("recruitment_channel_id")
+    message_id = state.get("recruitment_message_id")
+    if not channel_id or not message_id:
+        return
+
+    channel = bot.get_channel(int(channel_id))
+    if channel is None:
+        try:
+            channel = await bot.fetch_channel(int(channel_id))
+        except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+            return
+
+    try:
+        message = await channel.fetch_message(int(message_id))
+        await message.edit(
+            embed=recruitment_embed(guild_id),
+            view=RecruitmentView(guild_id),
+        )
+    except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+        return
+
+
 class RecruitmentView(discord.ui.View):
     # timeout=None 및 고정 custom_id를 사용해 봇 재시작 후에도 버튼을 유지합니다.
     def __init__(self, guild_id):
@@ -196,6 +220,7 @@ async def join(interaction: discord.Interaction):
         save_data()
         count = len(players)
     await interaction.response.send_message(f"{interaction.user.mention} 참가 완료! ({count}/10명)")
+    await refresh_recruitment_message(interaction.guild.id)
 
 
 @bot.tree.command(name="내전취소", description="내전 참가 취소")
@@ -210,6 +235,7 @@ async def leave(interaction: discord.Interaction):
         save_data()
         count = len(players)
     await interaction.response.send_message(f"{interaction.user.mention} 참가 취소했어. 현재 {count}/10명.")
+    await refresh_recruitment_message(interaction.guild.id)
 
 
 @bot.tree.command(name="참가자", description="현재 내전 참가자 확인")
