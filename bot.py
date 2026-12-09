@@ -358,8 +358,8 @@ def analyze_lol_result_image(image_bytes, losing_team="auto"):
             raise ValueError("왼쪽 위 승패 표시를 읽지 못했어. OCR 진단: " + diagnostic)
 
     # Common full post-game scoreboard row centers.
-    row_centers = [0.282, 0.346, 0.407, 0.469, 0.531,
-                    0.648, 0.709, 0.770, 0.830, 0.891]
+    row_centers = [0.292, 0.356, 0.420, 0.484, 0.548,
+                    0.674, 0.737, 0.800, 0.863, 0.926]
     rows = []
     yellow_scores = []
     for index, center in enumerate(row_centers):
@@ -381,14 +381,33 @@ def analyze_lol_result_image(image_bytes, losing_team="auto"):
         cs = int(cs_numbers[-1].replace(",", "")) if cs_numbers else None
         damage = int(damage_numbers[-1].replace(",", "")) if damage_numbers else None
 
-        # The summoner name is the upper text line; the champion name is the lower line.
-        name_tokens = [t for t in row_tokens if 0.12 <= t[0] < 0.38]
-        champion_tokens = [t for t in name_tokens if t[1] > center + 0.002]
-        champion_name = " ".join(t[2] for t in sorted(champion_tokens, key=lambda t: (t[1], t[0]))).strip()
-        if not champion_name:
-            # OCR may merge both lines into one box; use the last part of that text as a fallback.
-            merged = [t[2] for t in name_tokens if t[1] >= center - 0.012]
-            champion_name = " ".join(merged).strip() or "챔피언 인식 실패"
+        # Champion name is the small Korean label directly BELOW the summoner name.
+        # OCR the narrow label strip independently so the summoner nickname is not mistaken for it.
+        from PIL import ImageEnhance, ImageOps, ImageFilter
+        champ_y1 = max(0, int((center + 0.006) * height))
+        champ_y2 = min(height, int((center + 0.050) * height))
+        champ_x1 = max(0, int(0.19 * width))
+        champ_x2 = min(width, int(0.39 * width))
+        champ_crop = image.crop((champ_x1, champ_y1, champ_x2, champ_y2))
+        champ_texts = []
+        for scale in (3, 5):
+            enlarged = champ_crop.resize((max(1, champ_crop.width * scale), max(1, champ_crop.height * scale)), Image.Resampling.LANCZOS)
+            gray = ImageOps.grayscale(enlarged)
+            gray = ImageEnhance.Contrast(gray).enhance(2.4).filter(ImageFilter.SHARPEN)
+            rapid_result, _ = engine(np.asarray(gray.convert("RGB")))
+            champ_texts.extend(str(item[1]).strip() for item in (rapid_result or []) if str(item[1]).strip())
+            try:
+                import pytesseract
+                for psm in (7, 6, 11):
+                    txt = pytesseract.image_to_string(gray, lang="kor+eng", config=f"--psm {psm}").strip()
+                    if txt:
+                        champ_texts.append(txt)
+            except Exception:
+                pass
+        # Prefer the shortest non-empty OCR result: the crop contains only the champion label.
+        champ_texts = [re.sub(r"\\s+", " ", t).strip(" |·") for t in champ_texts if t.strip()]
+        champ_texts.sort(key=lambda t: (len(t), t))
+        champion_name = champ_texts[0] if champ_texts else "챔피언 인식 실패"
 
         # Detect yellow name pixels in the expected summoner-name line.
         # Use a fixed image region rather than OCR boxes, which can miss colored glyphs.
