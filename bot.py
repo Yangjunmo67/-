@@ -327,26 +327,29 @@ def analyze_lol_result_image(image_bytes, losing_team="auto"):
             raise ValueError("승리/패배 표시를 자동으로 찾지 못했어. 명령어에서 패배팀을 직접 선택해줘.")
 
     # Common post-game scoreboard row centers, normalized to image height.
-    row_centers = [0.239,  0.289, 0.339, 0.391, 0.441,
-                    0.556, 0.606, 0.656, 0.706, 0.756]
+    # League client post-game scoreboard (full-resolution screenshot) row centers.
+    # The two teams have a visible gap between their player rows.
+    row_centers = [0.282, 0.350, 0.418, 0.486, 0.554,
+                    0.676, 0.744, 0.812, 0.880, 0.948]
     rows = []
     for index, center in enumerate(row_centers):
-        row_tokens = [t for t in tokens if abs(t[1] - center) <= 0.024]
+        row_tokens = [t for t in tokens if abs(t[1] - center) <= 0.035]
         row_tokens.sort(key=lambda item: item[0])
 
         def zone_text(x_min, x_max):
             return " ".join(t[2] for t in row_tokens if x_min <= t[0] < x_max)
 
         kda_text = zone_text(0.62, 0.77)
-        cs_text = zone_text(0.77, 0.87)
-        damage_text = zone_text(0.87, 1.01)
+        # In this scoreboard layout, damage is the middle stat column and CS is rightmost.
+        damage_text = zone_text(0.77, 0.87)
+        cs_text = zone_text(0.87, 0.98)
 
         kda_match = re.search(r"(\d{1,2})\s*[/／|]\s*(\d{1,2})\s*[/／|]\s*(\d{1,2})", kda_text)
-        cs_numbers = re.findall(r"\d{1,3}", cs_text.replace(",", ""))
-        damage_numbers = re.findall(r"\d[\d,]{2,}", damage_text)
+        cs_numbers = re.findall(r"\d[\d,]*", cs_text)
+        damage_numbers = re.findall(r"\d[\d,]*", damage_text)
 
         kda = tuple(map(int, kda_match.groups())) if kda_match else None
-        cs = int(cs_numbers[-1]) if cs_numbers else None
+        cs = int(cs_numbers[-1].replace(",", "")) if cs_numbers else None
         damage = int(damage_numbers[-1].replace(",", "")) if damage_numbers else None
         player_name = " ".join(t[2] for t in row_tokens if t[0] < 0.35)[:70] or f"{index + 1}번 플레이어"
 
