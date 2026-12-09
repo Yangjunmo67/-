@@ -421,43 +421,51 @@ def analyze_lol_result_image(image_bytes, losing_team="auto"):
         cs = int(cs_numbers[-1].replace(",", "")) if cs_numbers else None
         damage = int(damage_numbers[-1].replace(",", "")) if damage_numbers else None
 
-        # Champion name is the small Korean label directly BELOW the summoner name.
-        # OCR the narrow label strip independently so the summoner nickname is not mistaken for it.
-        from PIL import ImageEnhance, ImageOps, ImageFilter
-        # OCR the tiny champion label below the summoner name and validate against
-        # official Korean champion names; do not output random OCR fragments.
-        from PIL import ImageEnhance, ImageOps, ImageFilter
+        # 챔피언 이름 OCR: 기존의 좁은 한 줄 crop은 글자 위치가 조금만 달라도
+        # 전부 놓쳤습니다. 각 행의 왼쪽 이름 영역을 넓게 잡고 여러 전처리로 읽습니다.
         import difflib
+        from PIL import ImageEnhance, ImageOps, ImageFilter
 
         champ_candidates = []
+        # Summoner/champion text may shift depending on resolution and UI scaling.
+        # Include the whole left-side row, not only one assumed label strip.
         crop_specs = [
-            (0.12, 0.43, 0.004, 0.052),
-            (0.14, 0.40, 0.010, 0.060),
+            (0.04, 0.50, center - 0.047, center + 0.050),
+            (0.10, 0.48, center + 0.002, center + 0.065),
+            (0.10, 0.48, center - 0.040, center + 0.025),
         ]
-        for x_left_ratio, x_right_ratio, y_top_offset, y_bottom_offset in crop_specs:
+        for x_left_ratio, x_right_ratio, y_top_ratio, y_bottom_ratio in crop_specs:
             x1 = max(0, int(x_left_ratio * width))
             x2 = min(width, int(x_right_ratio * width))
-            y1 = max(0, int((center + y_top_offset) * height))
-            y2 = min(height, int((center + y_bottom_offset) * height))
+            y1 = max(0, int(y_top_ratio * height))
+            y2 = min(height, int(y_bottom_ratio * height))
             label_crop = image.crop((x1, y1, x2, y2))
             if label_crop.width < 2 or label_crop.height < 2:
                 continue
-            for scale in (4,):
+
+            for scale in (3, 5):
                 enlarged = label_crop.resize(
                     (label_crop.width * scale, label_crop.height * scale),
                     Image.Resampling.LANCZOS,
                 )
                 gray = ImageOps.grayscale(enlarged)
-                gray = ImageEnhance.Contrast(gray).enhance(2.6).filter(ImageFilter.SHARPEN)
-                rapid_result, _ = engine(np.asarray(gray.convert("RGB")))
-                champ_candidates.extend(
-                    str(item[1]).strip()
-                    for item in (rapid_result or [])
-                    if str(item[1]).strip()
-                )
+                gray = ImageEnhance.Contrast(gray).enhance(3.2).filter(ImageFilter.SHARPEN)
+                # RapidOCR on grayscale, original color, and a binarized version.
+                for variant in (gray, gray.point(lambda p: 255 if p > 145 else 0)):
+                    try:
+                        rapid_result, _ = engine(np.asarray(variant.convert("RGB")))
+                        champ_candidates.extend(
+                            str(item[1]).strip()
+                            for item in (rapid_result or [])
+                            if str(item[1]).strip()
+                        )
+                    except Exception:
+                        pass
+
+                # Tesseract can handle some thin Korean UI fonts better than RapidOCR.
                 try:
                     import pytesseract
-                    for psm in (7,):
+                    for psm in (6, 11, 7):
                         recognized = pytesseract.image_to_string(
                             gray, lang="kor+eng", config=f"--psm {psm}"
                         ).strip()
@@ -466,11 +474,13 @@ def analyze_lol_result_image(image_bytes, losing_team="auto"):
                 except Exception:
                     pass
 
+        # Also use text boxes detected on the full screenshot in the same row.
         champ_candidates.extend(
             token[2] for token in tokens
-            if 0.12 <= token[0] <= 0.43
-            and center + 0.005 <= token[1] <= center + 0.060
+            if 0.04 <= token[0] <= 0.50
+            and center - 0.047 <= token[1] <= center + 0.050
         )
+
         best_name = None
         best_score = 0.0
         for candidate in champ_candidates:
@@ -480,14 +490,17 @@ def analyze_lol_result_image(image_bytes, losing_team="auto"):
             for normalized, official in normalized_names.items():
                 if cleaned == normalized:
                     score = 1.0
-                elif len(cleaned) >= 2 and cleaned in normalized:
-                    score = 0.88
+                elif normalized in cleaned:
+                    score = 0.94
+                elif cleaned in normalized:
+                    score = 0.86 if len(cleaned) >= 3 else 0.70
                 else:
                     score = difflib.SequenceMatcher(None, cleaned, normalized).ratio()
                 if score > best_score:
                     best_score, best_name = score, official
 
-        champion_name = best_name if best_name and best_score >= 0.58 else "챔피언 인식 실패"
+        # Only accept a reasonably close match; otherwise report recognition failure.
+        champion_name = best_name if best_name and best_score >= 0.62 else "챔피언 인식 실패"
 
 
         # Detect yellow name pixels in the expected summoner-name line.
