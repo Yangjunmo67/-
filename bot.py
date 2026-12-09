@@ -393,6 +393,15 @@ def analyze_lol_result_image(image_bytes, losing_team="auto"):
                     0.674, 0.737, 0.800, 0.863, 0.926]
     rows = []
     yellow_scores = []
+    try:
+        official_names = load_champion_names()
+    except Exception:
+        official_names = []
+    normalized_names = {
+        normalize_champion_text(name): name
+        for name in official_names
+        if normalize_champion_text(name)
+    }
     for index, center in enumerate(row_centers):
         row_tokens = [t for t in tokens if abs(t[1] - center) <= 0.035]
         row_tokens.sort(key=lambda item: item[0])
@@ -424,7 +433,6 @@ def analyze_lol_result_image(image_bytes, losing_team="auto"):
         crop_specs = [
             (0.12, 0.43, 0.004, 0.052),
             (0.14, 0.40, 0.010, 0.060),
-            (0.16, 0.38, 0.015, 0.065),
         ]
         for x_left_ratio, x_right_ratio, y_top_offset, y_bottom_offset in crop_specs:
             x1 = max(0, int(x_left_ratio * width))
@@ -434,7 +442,7 @@ def analyze_lol_result_image(image_bytes, losing_team="auto"):
             label_crop = image.crop((x1, y1, x2, y2))
             if label_crop.width < 2 or label_crop.height < 2:
                 continue
-            for scale in (4, 6):
+            for scale in (4,):
                 enlarged = label_crop.resize(
                     (label_crop.width * scale, label_crop.height * scale),
                     Image.Resampling.LANCZOS,
@@ -449,7 +457,7 @@ def analyze_lol_result_image(image_bytes, losing_team="auto"):
                 )
                 try:
                     import pytesseract
-                    for psm in (7, 11):
+                    for psm in (7,):
                         recognized = pytesseract.image_to_string(
                             gray, lang="kor+eng", config=f"--psm {psm}"
                         ).strip()
@@ -463,21 +471,11 @@ def analyze_lol_result_image(image_bytes, losing_team="auto"):
             if 0.12 <= token[0] <= 0.43
             and center + 0.005 <= token[1] <= center + 0.060
         )
-        try:
-            official_names = load_champion_names()
-        except Exception:
-            official_names = []
-
-        normalized_names = {
-            normalize_champion_text(name): name
-            for name in official_names
-            if normalize_champion_text(name)
-        }
         best_name = None
         best_score = 0.0
         for candidate in champ_candidates:
             cleaned = normalize_champion_text(candidate)
-            if not cleaned:
+            if len(cleaned) < 2:
                 continue
             for normalized, official in normalized_names.items():
                 if cleaned == normalized:
@@ -489,7 +487,7 @@ def analyze_lol_result_image(image_bytes, losing_team="auto"):
                 if score > best_score:
                     best_score, best_name = score, official
 
-        champion_name = best_name if best_name and best_score >= 0.48 else "챔피언 인식 실패"
+        champion_name = best_name if best_name and best_score >= 0.58 else "챔피언 인식 실패"
 
 
         # Detect yellow name pixels in the expected summoner-name line.
