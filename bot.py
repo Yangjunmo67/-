@@ -394,13 +394,13 @@ def analyze_lol_result_image(image_bytes, losing_team="auto"):
     return valid, losing_team, len(missing)
 
 
+@bot.tree.command(name="범인찾기", description="롤 결과창을 분석해 패배팀에서 가장 부진한 기록을 찾기")
+@app_commands.describe(result_image="롤 결과창 전체 스크린샷", losing_team="패배팀 선택 (자동 감지가 틀리면 직접 선택)")
 @app_commands.choices(losing_team=[
     app_commands.Choice(name="자동 감지", value="auto"),
     app_commands.Choice(name="위쪽 팀이 패배", value="top"),
     app_commands.Choice(name="아래쪽 팀이 패배", value="bottom"),
 ])
-@app_commands.describe(result_image="롤 결과창 전체 스크린샷", losing_team="패배팀 선택 (자동 감지가 틀리면 직접 선택)")
-@bot.tree.command(name="범인찾기", description="롤 결과창을 분석해 패배팀에서 가장 부진한 기록을 찾기")
 async def find_culprit(
     interaction: discord.Interaction,
     result_image: discord.Attachment,
