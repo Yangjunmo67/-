@@ -335,7 +335,27 @@ def analyze_lol_result_image(image_bytes, losing_team="auto"):
     elif "승리" in banner_compact or "승리" in joined_compact:
         outcome = "victory"
     else:
-        raise ValueError("왼쪽 위 승패 표시를 읽지 못했어. 결과창 전체를 첨부해줘.")
+        # Fallback: Tesseract Korean OCR on enlarged, high-contrast banner crops.
+        try:
+            import pytesseract
+            from PIL import ImageFilter
+            raw_banner = image.crop((0, 0, int(width * 0.24), int(height * 0.14)))
+            tesseract_texts = []
+            for scale in (5, 7):
+                enlarged = raw_banner.resize((raw_banner.width * scale, raw_banner.height * scale), Image.Resampling.LANCZOS)
+                gray = ImageOps.grayscale(enlarged)
+                gray = ImageEnhance.Contrast(gray).enhance(2.5).filter(ImageFilter.SHARPEN)
+                for variant in (gray, gray.point(lambda p: 255 if p > 145 else 0)):
+                    tesseract_texts.append(pytesseract.image_to_string(variant, lang="kor+eng", config="--psm 6"))
+            tesseract_compact = re.sub(r"\\s+", "", " ".join(tesseract_texts))
+            if "패배" in tesseract_compact:
+                outcome = "defeat"
+            elif "승리" in tesseract_compact:
+                outcome = "victory"
+            else:
+                raise ValueError("Korean banner OCR did not match")
+        except Exception:
+            raise ValueError("왼쪽 위 승패 표시를 읽지 못했어. 결과창 전체를 원본으로 첨부해줘.")
 
     # Common full post-game scoreboard row centers.
     row_centers = [0.282, 0.350, 0.418, 0.486, 0.554,
