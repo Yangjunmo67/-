@@ -374,7 +374,7 @@ def analyze_lol_result_image(image_bytes, losing_team="auto"):
                 gray = ImageEnhance.Contrast(gray).enhance(3.0).filter(ImageFilter.SHARPEN)
                 variants = [gray, gray.point(lambda p: 255 if p > 135 else 0)]
                 for variant in variants:
-                    for psm in (6, 11, 7):
+                    for psm in (6, 11):
                         text = pytesseract.image_to_string(variant, lang="kor+eng", config=f"--psm {psm}")
                         tesseract_texts.append(text)
             tesseract_compact = compact(" ".join(tesseract_texts))
@@ -431,8 +431,7 @@ def analyze_lol_result_image(image_bytes, losing_team="auto"):
         # Include the whole left-side row, not only one assumed label strip.
         crop_specs = [
             (0.04, 0.50, center - 0.047, center + 0.050),
-            (0.10, 0.48, center + 0.002, center + 0.065),
-            (0.10, 0.48, center - 0.040, center + 0.025),
+            (0.10, 0.48, center - 0.040, center + 0.065),
         ]
         for x_left_ratio, x_right_ratio, y_top_ratio, y_bottom_ratio in crop_specs:
             x1 = max(0, int(x_left_ratio * width))
@@ -443,7 +442,7 @@ def analyze_lol_result_image(image_bytes, losing_team="auto"):
             if label_crop.width < 2 or label_crop.height < 2:
                 continue
 
-            for scale in (3, 5):
+            for scale in (5,):
                 enlarged = label_crop.resize(
                     (label_crop.width * scale, label_crop.height * scale),
                     Image.Resampling.LANCZOS,
