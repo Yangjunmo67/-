@@ -428,6 +428,70 @@ def analyze_lol_result_image(image_bytes, losing_team="auto"):
     return valid, losing_team, len(missing), outcome
 
 
+@bot.tree.command(name="범인찾기", description="결과창의 노란 닉네임과 승패 표시를 기준으로 패배팀 분석")
+@app_commands.describe(result_image="롤 결과창 전체 스크린샷", losing_team="자동 감지가 안 될 때 패배팀을 직접 선택")
+@app_commands.choices(losing_team=[
+    app_commands.Choice(name="자동 감지 (노란 닉네임 + 승패)", value="auto"),
+    app_commands.Choice(name="위쪽 팀이 패배", value="top"),
+    app_commands.Choice(name="아래쪽 팀이 패배", value="bottom"),
+])
+async def find_culprit(
+    interaction: discord.Interaction,
+    result_image: discord.Attachment,
+    losing_team: app_commands.Choice[str] | None = None,
+):
+    if not result_image.content_type or not result_image.content_type.startswith("image/"):
+        return await interaction.response.send_message("이미지 파일을 첨부해줘.", ephemeral=True)
+
+    await interaction.response.defer(thinking=True)
+    try:
+        image_bytes = await result_image.read()
+        selected_team = losing_team.value if losing_team else "auto"
+        ranked, team, missing_count, outcome = await asyncio.to_thread(
+            analyze_lol_result_image, image_bytes, selected_team
+        )
+    except Exception as error:
+        return await interaction.followup.send(
+            f"결과창 분석에 실패했어: {str(error)[:1200]}",
+            ephemeral=True,
+        )
+
+    culprit = ranked[0]
+    team_label = "위쪽 팀" if team == "top" else "아래쪽 팀"
+    outcome_label = "패배" if outcome == "defeat" else "승리" if outcome == "victory" else "직접 선택"
+    embed = discord.Embed(
+        title="🕵️ 내전 범인 분석 결과",
+        description=(
+            f"내 결과: **{outcome_label}**\n"
+            f"패배팀: **{team_label}**\n"
+            f"범인 챔피언: **{culprit['name']}**"
+        ),
+        color=discord.Color.red(),
+    )
+    embed.add_field(
+        name="범인 후보 기록",
+        value=(
+            f"KDA: **{culprit['kda'][0]}/{culprit['kda'][1]}/{culprit['kda'][2]}** "
+            f"(KDA 비율 {culprit['kda_ratio']:.2f})\n"
+            f"CS: **{culprit['cs']}**\n"
+            f"챔피언 대상 피해량: **{culprit['damage']:,}**\n"
+            f"종합 상대 점수: **{culprit['score']:.0f}/100** (낮을수록 부진)"
+        ),
+        inline=False,
+    )
+    lines = []
+    for rank, row in enumerate(ranked, start=1):
+        kda = "/".join(map(str, row["kda"])) if row["kda"] else "읽기 실패"
+        cs = str(row["cs"]) if row["cs"] is not None else "?"
+        damage = f"{row['damage']:,}" if row["damage"] is not None else "?"
+        lines.append(f"{rank}. **{row['name']}** · {kda} · CS {cs} · 피해 {damage}")
+    embed.add_field(name="패배팀 기록 순위 (부진한 순)", value="\n".join(lines)[:1024], inline=False)
+    embed.set_footer(text="챔피언 이름은 OCR로 읽었어. 승패는 왼쪽 위 표시, 내 팀은 노란 닉네임으로 판별해.")
+    if missing_count:
+        embed.add_field(name="주의", value=f"{missing_count}명의 기록 일부를 읽지 못해 순위에서 제외했어.", inline=False)
+    await interaction.followup.send(embed=embed)
+
+
 @bot.tree.command(name="내전초기화", description="참가자 목록 초기화 (서버 관리 권한 필요)")
 @app_commands.default_permissions(manage_guild=True)
 async def reset(interaction: discord.Interaction):
