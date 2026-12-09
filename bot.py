@@ -318,7 +318,24 @@ def analyze_lol_result_image(image_bytes, losing_team="auto"):
         all_text.append(text)
 
     joined_text = " ".join(all_text)
-    outcome = "defeat" if "패배" in joined_text else "victory" if "승리" in joined_text else None
+
+    # OCR the top-left result banner separately at a larger scale.
+    from PIL import ImageEnhance, ImageOps
+    banner = image.crop((0, 0, int(width * 0.30), int(height * 0.16)))
+    banner = banner.resize((banner.width * 4, banner.height * 4), Image.Resampling.LANCZOS)
+    banner = ImageOps.grayscale(banner)
+    banner = ImageEnhance.Contrast(banner).enhance(2.2)
+    banner = ImageEnhance.Sharpness(banner).enhance(1.8)
+    banner_result, _ = engine(np.asarray(banner.convert("RGB")))
+    banner_text = " ".join(str(item[1]).strip() for item in (banner_result or []))
+    banner_compact = re.sub(r"\s+", "", banner_text)
+    joined_compact = re.sub(r"\s+", "", joined_text)
+    if "패배" in banner_compact or "패배" in joined_compact:
+        outcome = "defeat"
+    elif "승리" in banner_compact or "승리" in joined_compact:
+        outcome = "victory"
+    else:
+        raise ValueError("왼쪽 위 승패 표시를 읽지 못했어. 결과창 전체를 첨부해줘.")
 
     # Common full post-game scoreboard row centers.
     row_centers = [0.282, 0.350, 0.418, 0.486, 0.554,
