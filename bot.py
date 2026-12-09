@@ -16,6 +16,8 @@ intents = discord.Intents.default()
 bot = commands.Bot(command_prefix="!", intents=intents)
 data = {}
 locks = {}
+registered_recruitment_views = set()
+
 
 def load_data():
     global data
@@ -24,20 +26,114 @@ def load_data():
             data = json.loads(DATA_FILE.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             data = {}
+    else:
+        data = {}
+
+    # 기존 scrim_data.json 형식도 유지하면서 새 모집 메시지 정보 필드를 추가합니다.
+    for guild_data in data.values():
+        if isinstance(guild_data, dict):
+            guild_data.setdefault("players", [])
+            guild_data.setdefault("recruitment_channel_id", None)
+            guild_data.setdefault("recruitment_message_id", None)
+
 
 def save_data():
-    DATA_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    DATA_FILE.write_text(
+        json.dumps(data, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+
+def guild_data_for(guild_id):
+    key = str(guild_id)
+    if key not in data or not isinstance(data[key], dict):
+        data[key] = {
+            "players": [],
+            "recruitment_channel_id": None,
+            "recruitment_message_id": None,
+        }
+    data[key].setdefault("players", [])
+    data[key].setdefault("recruitment_channel_id", None)
+    data[key].setdefault("recruitment_message_id", None)
+    return data[key]
+
 
 def players_for(guild_id):
-    key = str(guild_id)
-    if key not in data:
-        data[key] = {"players": []}
-    return data[key]["players"]
+    return guild_data_for(guild_id)["players"]
+
 
 def lock_for(guild_id):
     if guild_id not in locks:
         locks[guild_id] = asyncio.Lock()
     return locks[guild_id]
+
+
+def recruitment_embed(guild_id):
+    players = players_for(guild_id)
+    player_list = "\n".join(
+        f"{index}. <@{user_id}>"
+        for index, user_id in enumerate(players, start=1)
+    )
+    if not player_list:
+        player_list = "아직 참가자가 없어. 아래 버튼을 눌러 참가해!"
+
+    embed = discord.Embed(
+        title="🎮 롤 내전 모집",
+        description=player_list,
+        color=discord.Color.blurple(),
+    )
+    embed.add_field(name="참가 인원", value=f"{len(players)}/{MAX_PLAYERS}명", inline=False)
+    if len(players) >= MAX_PLAYERS:
+        embed.set_footer(text="10명이 모여 모집이 마감됐어.")
+    else:
+        embed.set_footer(text="참가/취소 버튼을 눌러 신청을 변경할 수 있어.")
+    return embed
+
+
+class RecruitmentView(discord.ui.View):
+    # timeout=None 및 고정 custom_id를 사용해 봇 재시작 후에도 버튼을 유지합니다.
+    def __init__(self, guild_id):
+        super().__init__(timeout=None)
+        self.guild_id = guild_id
+
+    @discord.ui.button(
+        label="참가 / 취소",
+        style=discord.ButtonStyle.success,
+        emoji="🙋",
+        custom_id="scrim:toggle_participation",
+    )
+    async def toggle_participation(
+        self,
+        interaction: discord.Interaction,
+        button: discord.ui.Button,
+    ):
+        if not interaction.guild or interaction.guild.id != self.guild_id:
+            return await interaction.response.send_message(
+                "이 모집 버튼은 해당 서버에서만 사용할 수 있어.",
+                ephemeral=True,
+            )
+
+        user_id = interaction.user.id
+        async with lock_for(self.guild_id):
+            players = players_for(self.guild_id)
+            if user_id in players:
+                players.remove(user_id)
+                message = "내전 참가를 취소했어."
+            elif len(players) >= MAX_PLAYERS:
+                return await interaction.response.send_message(
+                    "이미 10명이 모여 모집이 마감됐어.",
+                    ephemeral=True,
+                )
+            else:
+                players.append(user_id)
+                message = "내전 참가 신청 완료!"
+
+            save_data()
+            updated_embed = recruitment_embed(self.guild_id)
+
+        await interaction.response.edit_message(embed=updated_embed, view=self)
+        await interaction.followup.send(message, ephemeral=True)
+
 
 @bot.event
 async def on_ready():
@@ -47,7 +143,44 @@ async def on_ready():
         print(f"로그인 완료: {bot.user} / 명령어 {len(synced)}개")
     except Exception as error:
         print(f"명령어 동기화 오류: {error}")
+
+    # 저장된 모집 메시지의 버튼을 재시작 후에도 다시 연결합니다.
+    for guild_id_text, guild_data in data.items():
+        message_id = guild_data.get("recruitment_message_id")
+        if not message_id:
+            continue
+        guild_id = int(guild_id_text)
+        if message_id not in registered_recruitment_views:
+            bot.add_view(RecruitmentView(guild_id), message_id=int(message_id))
+            registered_recruitment_views.add(message_id)
+
     print("봇이 실행 중입니다.")
+
+
+@bot.tree.command(name="내전모집", description="참가 버튼이 있는 롤 내전 모집 메시지 만들기")
+async def recruit(interaction: discord.Interaction):
+    if not interaction.guild:
+        return await interaction.response.send_message(
+            "서버에서만 사용할 수 있어.",
+            ephemeral=True,
+        )
+
+    guild_id = interaction.guild.id
+    async with lock_for(guild_id):
+        embed = recruitment_embed(guild_id)
+        view = RecruitmentView(guild_id)
+        await interaction.response.send_message(embed=embed, view=view)
+        message = await interaction.original_response()
+
+        state = guild_data_for(guild_id)
+        state["recruitment_channel_id"] = interaction.channel_id
+        state["recruitment_message_id"] = message.id
+        save_data()
+
+        if message.id not in registered_recruitment_views:
+            bot.add_view(view, message_id=message.id)
+            registered_recruitment_views.add(message.id)
+
 
 @bot.tree.command(name="내전참가", description="롤 내전 참가 신청")
 async def join(interaction: discord.Interaction):
@@ -64,6 +197,7 @@ async def join(interaction: discord.Interaction):
         count = len(players)
     await interaction.response.send_message(f"{interaction.user.mention} 참가 완료! ({count}/10명)")
 
+
 @bot.tree.command(name="내전취소", description="내전 참가 취소")
 async def leave(interaction: discord.Interaction):
     if not interaction.guild:
@@ -77,29 +211,52 @@ async def leave(interaction: discord.Interaction):
         count = len(players)
     await interaction.response.send_message(f"{interaction.user.mention} 참가 취소했어. 현재 {count}/10명.")
 
+
 @bot.tree.command(name="참가자", description="현재 내전 참가자 확인")
 async def show_players(interaction: discord.Interaction):
     if not interaction.guild:
         return await interaction.response.send_message("서버에서만 사용할 수 있어.", ephemeral=True)
     players = players_for(interaction.guild.id)
-    mentions = "\n".join(f"{i}. <@{uid}>" for i, uid in enumerate(players, 1)) or "아직 참가자가 없어."
-    await interaction.response.send_message(f"**내전 참가자 ({len(players)}/10명)**\n{mentions}")
+    mentions = "\n".join(
+        f"{index}. <@{user_id}>"
+        for index, user_id in enumerate(players, start=1)
+    ) or "아직 참가자가 없어."
+    await interaction.response.send_message(f"**내전 참가자 ({len(players)}/{MAX_PLAYERS}명)**\n{mentions}")
 
-@bot.tree.command(name="팀나누기", description="참가자 10명을 무작위 5대5로 나누기")
+
+@bot.tree.command(name="팀나누기", description="현재 참가 인원에 맞춰 무작위로 블루팀과 레드팀 나누기")
 async def split(interaction: discord.Interaction):
     if not interaction.guild:
         return await interaction.response.send_message("서버에서만 사용할 수 있어.", ephemeral=True)
+
     async with lock_for(interaction.guild.id):
         players = list(players_for(interaction.guild.id))
-        if len(players) != 10:
-            return await interaction.response.send_message(f"10명이 필요해. 현재 {len(players)}명이야.", ephemeral=True)
+        if len(players) < 2:
+            return await interaction.response.send_message(
+                f"팀을 나누려면 최소 2명이 필요해. 현재 {len(players)}명이야.",
+                ephemeral=True,
+            )
         random.shuffle(players)
-    blue = "\n".join(f"• <@{uid}>" for uid in players[:5])
-    red = "\n".join(f"• <@{uid}>" for uid in players[5:])
-    embed = discord.Embed(title="롤 내전 팀 추첨 결과", description="무작위 5대5 배정 완료!", color=discord.Color.blurple())
-    embed.add_field(name="🔵 블루팀", value=blue, inline=True)
-    embed.add_field(name="🔴 레드팀", value=red, inline=True)
+
+    # 인원이 홀수면 한 팀에 한 명 더 배정합니다. 어느 팀이 더 많을지는 무작위입니다.
+    blue_size = len(players) // 2
+    if len(players) % 2 and random.choice([True, False]):
+        blue_size += 1
+
+    blue_players = players[:blue_size]
+    red_players = players[blue_size:]
+    blue = "\n".join(f"• <@{user_id}>" for user_id in blue_players)
+    red = "\n".join(f"• <@{user_id}>" for user_id in red_players)
+
+    embed = discord.Embed(
+        title="롤 내전 팀 추첨 결과",
+        description=f"참가 인원 {len(players)}명 · 무작위 팀 배정",
+        color=discord.Color.blurple(),
+    )
+    embed.add_field(name=f"🔵 블루팀 ({len(blue_players)}명)", value=blue, inline=True)
+    embed.add_field(name=f"🔴 레드팀 ({len(red_players)}명)", value=red, inline=True)
     await interaction.response.send_message(embed=embed)
+
 
 @bot.tree.command(name="내전초기화", description="참가자 목록 초기화 (서버 관리 권한 필요)")
 @app_commands.default_permissions(manage_guild=True)
@@ -107,9 +264,25 @@ async def reset(interaction: discord.Interaction):
     if not interaction.guild:
         return await interaction.response.send_message("서버에서만 사용할 수 있어.", ephemeral=True)
     async with lock_for(interaction.guild.id):
-        data[str(interaction.guild.id)] = {"players": []}
+        state = guild_data_for(interaction.guild.id)
+        state["players"] = []
         save_data()
+        embed = recruitment_embed(interaction.guild.id)
+
+    # 모집 메시지가 존재하면 목록도 초기화된 내용으로 갱신합니다.
+    channel_id = state.get("recruitment_channel_id")
+    message_id = state.get("recruitment_message_id")
+    if channel_id and message_id:
+        channel = bot.get_channel(int(channel_id))
+        if channel:
+            try:
+                message = await channel.fetch_message(int(message_id))
+                await message.edit(embed=embed, view=RecruitmentView(interaction.guild.id))
+            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                pass
+
     await interaction.response.send_message("참가자 목록을 초기화했어.")
+
 
 if not TOKEN:
     raise RuntimeError("DISCORD_BOT_TOKEN 환경 변수를 설정해 주세요. README.md를 확인하세요.")
