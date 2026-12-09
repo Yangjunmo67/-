@@ -358,8 +358,8 @@ def analyze_lol_result_image(image_bytes, losing_team="auto"):
             raise ValueError("왼쪽 위 승패 표시를 읽지 못했어. OCR 진단: " + diagnostic)
 
     # Common full post-game scoreboard row centers.
-    row_centers = [0.282, 0.350, 0.418, 0.486, 0.554,
-                    0.676, 0.744, 0.812, 0.880, 0.948]
+    row_centers = [0.282, 0.346, 0.407, 0.469, 0.531,
+                    0.648, 0.709, 0.770, 0.830, 0.891]
     rows = []
     yellow_scores = []
     for index, center in enumerate(row_centers):
@@ -390,21 +390,22 @@ def analyze_lol_result_image(image_bytes, losing_team="auto"):
             merged = [t[2] for t in name_tokens if t[1] >= center - 0.012]
             champion_name = " ".join(merged).strip() or "챔피언 인식 실패"
 
-        # Detect the yellow-highlighted summoner name in the row.
+        # Detect yellow name pixels in the expected summoner-name line.
+        # Use a fixed image region rather than OCR boxes, which can miss colored glyphs.
+        y_top = max(0, int((center - 0.025) * height))
+        y_bottom = min(height, int((center + 0.010) * height))
+        x_left = max(0, int(0.16 * width))
+        x_right = min(width, int(0.36 * width))
+        crop = pixels[y_top:y_bottom, x_left:x_right]
         yellow_count = 0
         yellow_ratio = 0.0
-        for token in name_tokens:
-            x1, y1, x2, y2 = token[4]
-            crop = pixels[y1:y2, x1:x2]
-            if crop.size == 0:
-                continue
+        if crop.size:
             red = crop[:, :, 0].astype(np.int16)
             green = crop[:, :, 1].astype(np.int16)
             blue = crop[:, :, 2].astype(np.int16)
-            yellow = (red > 145) & (green > 115) & (blue < 135) & ((red - blue) > 55)
-            count = int(yellow.sum())
-            yellow_count += count
-            yellow_ratio = max(yellow_ratio, count / max(1, yellow.size))
+            yellow = (red > 125) & (green > 90) & (blue < 175) & ((red - blue) > 35) & ((green - blue) > 15)
+            yellow_count = int(yellow.sum())
+            yellow_ratio = yellow_count / max(1, yellow.size)
 
         yellow_scores.append(yellow_count)
         rows.append({
