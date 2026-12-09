@@ -319,43 +319,43 @@ def analyze_lol_result_image(image_bytes, losing_team="auto"):
 
     joined_text = " ".join(all_text)
 
-    # OCR the top-left result banner separately at a larger scale.
-    from PIL import ImageEnhance, ImageOps
-    banner = image.crop((0, 0, int(width * 0.30), int(height * 0.16)))
-    banner = banner.resize((banner.width * 4, banner.height * 4), Image.Resampling.LANCZOS)
-    banner = ImageOps.grayscale(banner)
-    banner = ImageEnhance.Contrast(banner).enhance(2.2)
-    banner = ImageEnhance.Sharpness(banner).enhance(1.8)
-    banner_result, _ = engine(np.asarray(banner.convert("RGB")))
+    # OCR the result banner using several crops and preprocessing modes.
+    from PIL import ImageEnhance, ImageOps, ImageFilter
+    banner = image.crop((0, 0, int(width * 0.42), int(height * 0.24)))
+    banner_result, _ = engine(np.asarray(banner.resize((banner.width * 4, banner.height * 4), Image.Resampling.LANCZOS).convert("RGB")))
     banner_text = " ".join(str(item[1]).strip() for item in (banner_result or []))
-    banner_compact = re.sub(r"\s+", "", banner_text)
-    joined_compact = re.sub(r"\s+", "", joined_text)
+    def compact(text):
+        return re.sub(r"\\s+", "", text).replace(" ", "")
+    banner_compact = compact(banner_text)
+    joined_compact = compact(joined_text)
     if "패배" in banner_compact or "패배" in joined_compact:
         outcome = "defeat"
     elif "승리" in banner_compact or "승리" in joined_compact:
         outcome = "victory"
     else:
-        # Fallback: Tesseract Korean OCR on enlarged, high-contrast banner crops.
+        tesseract_texts = []
         try:
             import pytesseract
-            from PIL import ImageFilter
-            raw_banner = image.crop((0, 0, int(width * 0.24), int(height * 0.14)))
-            tesseract_texts = []
-            for scale in (5, 7):
+            raw_banner = image.crop((0, 0, int(width * 0.48), int(height * 0.28)))
+            for scale in (4, 6, 8):
                 enlarged = raw_banner.resize((raw_banner.width * scale, raw_banner.height * scale), Image.Resampling.LANCZOS)
                 gray = ImageOps.grayscale(enlarged)
-                gray = ImageEnhance.Contrast(gray).enhance(2.5).filter(ImageFilter.SHARPEN)
-                for variant in (gray, gray.point(lambda p: 255 if p > 145 else 0)):
-                    tesseract_texts.append(pytesseract.image_to_string(variant, lang="kor+eng", config="--psm 6"))
-            tesseract_compact = re.sub(r"\\s+", "", " ".join(tesseract_texts))
+                gray = ImageEnhance.Contrast(gray).enhance(3.0).filter(ImageFilter.SHARPEN)
+                variants = [gray, gray.point(lambda p: 255 if p > 135 else 0)]
+                for variant in variants:
+                    for psm in (6, 11, 7):
+                        text = pytesseract.image_to_string(variant, lang="kor+eng", config=f"--psm {psm}")
+                        tesseract_texts.append(text)
+            tesseract_compact = compact(" ".join(tesseract_texts))
             if "패배" in tesseract_compact:
                 outcome = "defeat"
             elif "승리" in tesseract_compact:
                 outcome = "victory"
             else:
-                raise ValueError("Korean banner OCR did not match")
-        except Exception:
-            raise ValueError("왼쪽 위 승패 표시를 읽지 못했어. 결과창 전체를 원본으로 첨부해줘.")
+                raise ValueError("OCR 결과에 승패 단어가 없음")
+        except Exception as error:
+            diagnostic = ("RapidOCR: " + (banner_text or "빈 결과") + " | Tesseract: " + " ".join(tesseract_texts)[:220] + " | 오류: " + str(error)[:180])
+            raise ValueError("왼쪽 위 승패 표시를 읽지 못했어. OCR 진단: " + diagnostic)
 
     # Common full post-game scoreboard row centers.
     row_centers = [0.282, 0.350, 0.418, 0.486, 0.554,
