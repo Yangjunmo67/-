@@ -1,0 +1,5 @@
+# Secrets and local runtime data
+.env
+scrim_data.json
+__pycache__/
+*.py[cod]
