@@ -286,7 +286,7 @@ async def split(interaction: discord.Interaction):
 
 
 def analyze_lol_result_image(image_bytes, losing_team="auto"):
-    """Read the common LoL post-game scoreboard layout with local OCR."""
+    """Analyze a League post-game scoreboard using local OCR and the highlighted summoner name."""
     import io
     import re
     import numpy as np
@@ -295,12 +295,10 @@ def analyze_lol_result_image(image_bytes, losing_team="auto"):
 
     image = Image.open(io.BytesIO(image_bytes)).convert("RGB")
     width, height = image.size
-    if width < 700 or height < 350:
-        # Small images are still processed, but OCR may be unreliable.
-        pass
+    pixels = np.asarray(image)
 
     engine = RapidOCR()
-    result, _ = engine(np.asarray(image))
+    result, _ = engine(pixels)
     if not result:
         raise ValueError("이미지에서 글자를 읽지 못했어.")
 
@@ -312,26 +310,21 @@ def analyze_lol_result_image(image_bytes, losing_team="auto"):
             continue
         xs = [point[0] for point in box]
         ys = [point[1] for point in box]
-        cx = sum(xs) / len(xs) / width
-        cy = sum(ys) / len(ys) / height
-        tokens.append((cx, cy, text, float(confidence)))
+        x1, x2 = max(0, int(min(xs))), min(width, int(max(xs)) + 1)
+        y1, y2 = max(0, int(min(ys))), min(height, int(max(ys)) + 1)
+        cx = (x1 + x2) / 2 / width
+        cy = (y1 + y2) / 2 / height
+        tokens.append((cx, cy, text, float(confidence), (x1, y1, x2, y2)))
         all_text.append(text)
 
     joined_text = " ".join(all_text)
-    if losing_team == "auto":
-        if "패배" in joined_text:
-            losing_team = "top"
-        elif "승리" in joined_text:
-            losing_team = "bottom"
-        else:
-            raise ValueError("승리/패배 표시를 자동으로 찾지 못했어. 명령어에서 패배팀을 직접 선택해줘.")
+    outcome = "defeat" if "패배" in joined_text else "victory" if "승리" in joined_text else None
 
-    # Common post-game scoreboard row centers, normalized to image height.
-    # League client post-game scoreboard (full-resolution screenshot) row centers.
-    # The two teams have a visible gap between their player rows.
+    # Common full post-game scoreboard row centers.
     row_centers = [0.282, 0.350, 0.418, 0.486, 0.554,
                     0.676, 0.744, 0.812, 0.880, 0.948]
     rows = []
+    yellow_scores = []
     for index, center in enumerate(row_centers):
         row_tokens = [t for t in tokens if abs(t[1] - center) <= 0.035]
         row_tokens.sort(key=lambda item: item[0])
@@ -340,7 +333,6 @@ def analyze_lol_result_image(image_bytes, losing_team="auto"):
             return " ".join(t[2] for t in row_tokens if x_min <= t[0] < x_max)
 
         kda_text = zone_text(0.62, 0.77)
-        # In this scoreboard layout, damage is the middle stat column and CS is rightmost.
         damage_text = zone_text(0.77, 0.87)
         cs_text = zone_text(0.87, 0.98)
 
@@ -351,16 +343,57 @@ def analyze_lol_result_image(image_bytes, losing_team="auto"):
         kda = tuple(map(int, kda_match.groups())) if kda_match else None
         cs = int(cs_numbers[-1].replace(",", "")) if cs_numbers else None
         damage = int(damage_numbers[-1].replace(",", "")) if damage_numbers else None
-        player_name = " ".join(t[2] for t in row_tokens if t[0] < 0.35)[:70] or f"{index + 1}번 플레이어"
 
+        # The summoner name is the upper text line; the champion name is the lower line.
+        name_tokens = [t for t in row_tokens if 0.12 <= t[0] < 0.38]
+        champion_tokens = [t for t in name_tokens if t[1] > center + 0.002]
+        champion_name = " ".join(t[2] for t in sorted(champion_tokens, key=lambda t: (t[1], t[0]))).strip()
+        if not champion_name:
+            # OCR may merge both lines into one box; use the last part of that text as a fallback.
+            merged = [t[2] for t in name_tokens if t[1] >= center - 0.012]
+            champion_name = " ".join(merged).strip() or "챔피언 인식 실패"
+
+        # Detect the yellow-highlighted summoner name in the row.
+        yellow_count = 0
+        yellow_ratio = 0.0
+        for token in name_tokens:
+            x1, y1, x2, y2 = token[4]
+            crop = pixels[y1:y2, x1:x2]
+            if crop.size == 0:
+                continue
+            red = crop[:, :, 0].astype(np.int16)
+            green = crop[:, :, 1].astype(np.int16)
+            blue = crop[:, :, 2].astype(np.int16)
+            yellow = (red > 145) & (green > 115) & (blue < 135) & ((red - blue) > 55)
+            count = int(yellow.sum())
+            yellow_count += count
+            yellow_ratio = max(yellow_ratio, count / max(1, yellow.size))
+
+        yellow_scores.append(yellow_count)
         rows.append({
             "team": "top" if index < 5 else "bottom",
-            "name": player_name,
+            "name": champion_name[:50],
             "kda": kda,
             "cs": cs,
             "damage": damage,
             "raw": " ".join(t[2] for t in row_tokens),
+            "yellow_score": yellow_count,
+            "yellow_ratio": yellow_ratio,
         })
+
+    if losing_team == "auto":
+        if not outcome:
+            raise ValueError("왼쪽 위의 승리/패배 표시를 읽지 못했어. 결과창 전체가 보이게 첨부해줘.")
+
+        highlighted_index = max(range(len(rows)), key=lambda i: yellow_scores[i])
+        if yellow_scores[highlighted_index] < 3:
+            raise ValueError("노란색 닉네임을 찾지 못했어. 닉네임이 노란색으로 보이도록 결과창 전체를 첨부해줘.")
+
+        highlighted_team = rows[highlighted_index]["team"]
+        if outcome == "defeat":
+            losing_team = highlighted_team
+        else:
+            losing_team = "bottom" if highlighted_team == "top" else "top"
 
     losing = [row for row in rows if row["team"] == losing_team]
     if len(losing) != 5:
@@ -369,10 +402,8 @@ def analyze_lol_result_image(image_bytes, losing_team="auto"):
     missing = [row for row in losing if row["kda"] is None or row["cs"] is None or row["damage"] is None]
     if len(missing) > 2:
         details = "\n".join(f"{r['team']} {r['name']}: {r['raw']}" for r in losing)
-        raise ValueError("패배팀 기록을 충분히 읽지 못했어. 더 선명한 전체 화면을 보내줘.\n" + details[:900])
+        raise ValueError("패배팀 기록을 충분히 읽지 못했어. 더 선명한 결과창을 보내줘.\n" + details[:900])
 
-    # Use within-team percentile ranks for KDA ratio, CS, and damage.
-    # This avoids comparing absolute values across roles, but remains a rough heuristic.
     valid = [row for row in losing if row["kda"] is not None and row["cs"] is not None and row["damage"] is not None]
     if len(valid) < 3:
         raise ValueError("읽을 수 있는 패배팀 기록이 3명 미만이야. 더 선명한 이미지를 보내줘.")
@@ -381,8 +412,8 @@ def analyze_lol_result_image(image_bytes, losing_team="auto"):
         kills, deaths, assists = row["kda"]
         row["kda_ratio"] = (kills + assists) / max(deaths, 1)
 
-    metrics = [("kda_ratio", 1), ("cs", 1), ("damage", 1)]
-    for key, _ in metrics:
+    metrics = ["kda_ratio", "cs", "damage"]
+    for key in metrics:
         ordered = sorted(valid, key=lambda r: r[key])
         if len(ordered) == 1:
             ordered[0][key + "_rank"] = 50.0
@@ -391,69 +422,10 @@ def analyze_lol_result_image(image_bytes, losing_team="auto"):
                 row[key + "_rank"] = position / (len(ordered) - 1) * 100
 
     for row in valid:
-        row["score"] = sum(row[key + "_rank"] for key, _ in metrics) / len(metrics)
+        row["score"] = sum(row[key + "_rank"] for key in metrics) / len(metrics)
 
     valid.sort(key=lambda r: (r["score"], r["kda_ratio"], r["damage"], r["cs"]))
-    return valid, losing_team, len(missing)
-
-
-@bot.tree.command(name="범인찾기", description="롤 결과창을 분석해 패배팀에서 가장 부진한 기록을 찾기")
-@app_commands.describe(result_image="롤 결과창 전체 스크린샷", losing_team="패배팀 선택 (자동 감지가 틀리면 직접 선택)")
-@app_commands.choices(losing_team=[
-    app_commands.Choice(name="자동 감지", value="auto"),
-    app_commands.Choice(name="위쪽 팀이 패배", value="top"),
-    app_commands.Choice(name="아래쪽 팀이 패배", value="bottom"),
-])
-async def find_culprit(
-    interaction: discord.Interaction,
-    result_image: discord.Attachment,
-    losing_team: app_commands.Choice[str] | None = None,
-):
-    if not result_image.content_type or not result_image.content_type.startswith("image/"):
-        return await interaction.response.send_message("이미지 파일을 첨부해줘.", ephemeral=True)
-
-    await interaction.response.defer(thinking=True)
-    try:
-        image_bytes = await result_image.read()
-        selected_team = losing_team.value if losing_team else "auto"
-        ranked, team, missing_count = await asyncio.to_thread(
-            analyze_lol_result_image, image_bytes, selected_team
-        )
-    except Exception as error:
-        return await interaction.followup.send(
-            f"결과창 분석에 실패했어: {str(error)[:1200]}",
-            ephemeral=True,
-        )
-
-    culprit = ranked[0]
-    team_label = "위쪽 팀" if team == "top" else "아래쪽 팀"
-    embed = discord.Embed(
-        title="🕵️ 내전 범인 분석 결과",
-        description=f"패배팀: **{team_label}**\n가장 부진한 기록: **{culprit['name']}**",
-        color=discord.Color.red(),
-    )
-    embed.add_field(
-        name="범인 후보 기록",
-        value=(
-            f"KDA: **{culprit['kda'][0]}/{culprit['kda'][1]}/{culprit['kda'][2]}** "
-            f"(KDA 비율 {culprit['kda_ratio']:.2f})\n"
-            f"CS: **{culprit['cs']}**\n"
-            f"챔피언 대상 피해량: **{culprit['damage']:,}**\n"
-            f"종합 상대 점수: **{culprit['score']:.0f}/100** (낮을수록 부진)"
-        ),
-        inline=False,
-    )
-    lines = []
-    for rank, row in enumerate(ranked, start=1):
-        kda = "/".join(map(str, row["kda"])) if row["kda"] else "읽기 실패"
-        cs = str(row["cs"]) if row["cs"] is not None else "?"
-        damage = f"{row['damage']:,}" if row["damage"] is not None else "?"
-        lines.append(f"{rank}. {row['name']} · {kda} · CS {cs} · 피해 {damage}")
-    embed.add_field(name="패배팀 기록 순위 (부진한 순)", value="\n".join(lines)[:1024], inline=False)
-    embed.set_footer(text="OCR로 읽은 기록의 상대 비교이며, 포지션·게임 상황은 완전히 반영하지 못할 수 있어.")
-    if missing_count:
-        embed.add_field(name="주의", value=f"{missing_count}명의 기록 일부를 읽지 못해 순위에서 제외했어.", inline=False)
-    await interaction.followup.send(embed=embed)
+    return valid, losing_team, len(missing), outcome
 
 
 @bot.tree.command(name="내전초기화", description="참가자 목록 초기화 (서버 관리 권한 필요)")
