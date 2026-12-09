@@ -19,6 +19,37 @@ locks = {}
 registered_recruitment_views = set()
 
 
+CHAMPION_NAMES_CACHE = Path("champion_names_ko.json")
+
+
+def load_champion_names():
+    """Load official Korean champion names from cached Riot Data Dragon static data."""
+    import urllib.request
+
+    if CHAMPION_NAMES_CACHE.exists():
+        try:
+            cached = json.loads(CHAMPION_NAMES_CACHE.read_text(encoding="utf-8"))
+            if isinstance(cached, list) and cached:
+                return cached
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    url = "https://ddragon.leagueoflegends.com/cdn/16.24.1/data/ko_KR/champion.json"
+    with urllib.request.urlopen(url, timeout=8) as response:
+        payload = json.loads(response.read().decode("utf-8"))
+    names = sorted({item["name"] for item in payload["data"].values() if item.get("name")})
+    try:
+        CHAMPION_NAMES_CACHE.write_text(json.dumps(names, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+    return names
+
+
+def normalize_champion_text(value):
+    import re
+    return re.sub(r"[^가-힣]", "", str(value)).strip()
+
+
 def load_data():
     global data
     if DATA_FILE.exists():
@@ -384,30 +415,82 @@ def analyze_lol_result_image(image_bytes, losing_team="auto"):
         # Champion name is the small Korean label directly BELOW the summoner name.
         # OCR the narrow label strip independently so the summoner nickname is not mistaken for it.
         from PIL import ImageEnhance, ImageOps, ImageFilter
-        champ_y1 = max(0, int((center + 0.006) * height))
-        champ_y2 = min(height, int((center + 0.050) * height))
-        champ_x1 = max(0, int(0.19 * width))
-        champ_x2 = min(width, int(0.39 * width))
-        champ_crop = image.crop((champ_x1, champ_y1, champ_x2, champ_y2))
-        champ_texts = []
-        for scale in (3, 5):
-            enlarged = champ_crop.resize((max(1, champ_crop.width * scale), max(1, champ_crop.height * scale)), Image.Resampling.LANCZOS)
-            gray = ImageOps.grayscale(enlarged)
-            gray = ImageEnhance.Contrast(gray).enhance(2.4).filter(ImageFilter.SHARPEN)
-            rapid_result, _ = engine(np.asarray(gray.convert("RGB")))
-            champ_texts.extend(str(item[1]).strip() for item in (rapid_result or []) if str(item[1]).strip())
-            try:
-                import pytesseract
-                for psm in (7, 6, 11):
-                    txt = pytesseract.image_to_string(gray, lang="kor+eng", config=f"--psm {psm}").strip()
-                    if txt:
-                        champ_texts.append(txt)
-            except Exception:
-                pass
-        # Prefer the shortest non-empty OCR result: the crop contains only the champion label.
-        champ_texts = [re.sub(r"\\s+", " ", t).strip(" |·") for t in champ_texts if t.strip()]
-        champ_texts.sort(key=lambda t: (len(t), t))
-        champion_name = champ_texts[0] if champ_texts else "챔피언 인식 실패"
+        # OCR the tiny champion label below the summoner name and validate against
+        # official Korean champion names; do not output random OCR fragments.
+        from PIL import ImageEnhance, ImageOps, ImageFilter
+        import difflib
+
+        champ_candidates = []
+        crop_specs = [
+            (0.12, 0.43, 0.004, 0.052),
+            (0.14, 0.40, 0.010, 0.060),
+            (0.16, 0.38, 0.015, 0.065),
+        ]
+        for x_left_ratio, x_right_ratio, y_top_offset, y_bottom_offset in crop_specs:
+            x1 = max(0, int(x_left_ratio * width))
+            x2 = min(width, int(x_right_ratio * width))
+            y1 = max(0, int((center + y_top_offset) * height))
+            y2 = min(height, int((center + y_bottom_offset) * height))
+            label_crop = image.crop((x1, y1, x2, y2))
+            if label_crop.width < 2 or label_crop.height < 2:
+                continue
+            for scale in (4, 6):
+                enlarged = label_crop.resize(
+                    (label_crop.width * scale, label_crop.height * scale),
+                    Image.Resampling.LANCZOS,
+                )
+                gray = ImageOps.grayscale(enlarged)
+                gray = ImageEnhance.Contrast(gray).enhance(2.6).filter(ImageFilter.SHARPEN)
+                rapid_result, _ = engine(np.asarray(gray.convert("RGB")))
+                champ_candidates.extend(
+                    str(item[1]).strip()
+                    for item in (rapid_result or [])
+                    if str(item[1]).strip()
+                )
+                try:
+                    import pytesseract
+                    for psm in (7, 11):
+                        recognized = pytesseract.image_to_string(
+                            gray, lang="kor+eng", config=f"--psm {psm}"
+                        ).strip()
+                        if recognized:
+                            champ_candidates.append(recognized)
+                except Exception:
+                    pass
+
+        champ_candidates.extend(
+            token[2] for token in tokens
+            if 0.12 <= token[0] <= 0.43
+            and center + 0.005 <= token[1] <= center + 0.060
+        )
+        try:
+            official_names = load_champion_names()
+        except Exception:
+            official_names = []
+
+        normalized_names = {
+            normalize_champion_text(name): name
+            for name in official_names
+            if normalize_champion_text(name)
+        }
+        best_name = None
+        best_score = 0.0
+        for candidate in champ_candidates:
+            cleaned = normalize_champion_text(candidate)
+            if not cleaned:
+                continue
+            for normalized, official in normalized_names.items():
+                if cleaned == normalized:
+                    score = 1.0
+                elif len(cleaned) >= 2 and cleaned in normalized:
+                    score = 0.88
+                else:
+                    score = difflib.SequenceMatcher(None, cleaned, normalized).ratio()
+                if score > best_score:
+                    best_score, best_name = score, official
+
+        champion_name = best_name if best_name and best_score >= 0.48 else "챔피언 인식 실패"
+
 
         # Detect yellow name pixels in the expected summoner-name line.
         # Use a fixed image region rather than OCR boxes, which can miss colored glyphs.
