@@ -163,10 +163,17 @@ class RecruitmentView(discord.ui.View):
 async def on_ready():
     load_data()
     try:
+        # 전역 명령어를 동기화해 삭제된 명령어가 전역 목록에서도 제거되도록 합니다.
         synced = await bot.tree.sync()
-        print(f"로그인 완료: {bot.user} / 명령어 {len(synced)}개")
+        print(f"전역 명령어 동기화 완료: {[command.name for command in synced]}")
+
+        # 서버별 동기화는 전역 명령어 반영 지연을 줄이고, 오래된 서버 전용 명령어도 정리합니다.
+        for guild in bot.guilds:
+            bot.tree.copy_global_to(guild=guild)
+            guild_synced = await bot.tree.sync(guild=guild)
+            print(f"{guild.name} 서버 명령어 동기화 완료: {[command.name for command in guild_synced]}")
     except Exception as error:
-        print(f"명령어 동기화 오류: {error}")
+        print(f"명령어 동기화 오류: {type(error).__name__}: {error}")
 
     # 저장된 모집 메시지의 버튼을 재시작 후에도 다시 연결합니다.
     for guild_id_text, guild_data in data.items():
