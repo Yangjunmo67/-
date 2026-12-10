@@ -181,6 +181,22 @@ async def on_ready():
     print("봇이 실행 중입니다.")
 
 
+@bot.tree.command(name="이동현", description="디스코드 봇 프로필 사진 크게 보기")
+async def show_bot_avatar(interaction: discord.Interaction):
+    if bot.user is None:
+        return await interaction.response.send_message(
+            "봇 프로필 사진을 불러오지 못했어. 잠시 후 다시 시도해 줘.",
+            ephemeral=True,
+        )
+
+    embed = discord.Embed(
+        title="🤖 봇 프로필 사진",
+        color=discord.Color.blurple(),
+    )
+    embed.set_image(url=bot.user.display_avatar.url)
+    await interaction.response.send_message(embed=embed)
+
+
 @bot.tree.command(name="내전모집", description="참가 버튼이 있는 롤 내전 모집 메시지 만들기")
 async def recruit(interaction: discord.Interaction):
     if not interaction.guild:
