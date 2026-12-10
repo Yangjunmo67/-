@@ -207,29 +207,42 @@ async def show_bot_avatar(interaction: discord.Interaction):
     await interaction.response.send_message(embed=embed)
 
 
-@bot.tree.command(name="홍서준", description="원하는 문장을 한국어 여성 AI 목소리로 읽기")
-@app_commands.describe(내용="봇이 음성 채널에서 읽을 문장 (최대 300자)")
-async def join_user_voice_channel(
-    interaction: discord.Interaction,
-    내용: app_commands.Range[str, 1, 300],
-):
+async def play_korean_tts(interaction: discord.Interaction, content: str):
+    """한국어 TTS를 생성하고 Discord 음성 채널에서 재생합니다."""
+    import shutil
+
     if not interaction.guild:
         return await interaction.response.send_message(
-            "서버 음성 채널에서만 사용할 수 있어.",
-            ephemeral=True,
+            "서버 음성 채널에서만 사용할 수 있어.", ephemeral=True
         )
 
     voice_state = getattr(interaction.user, "voice", None)
     voice_channel = voice_state.channel if voice_state else None
     if voice_channel is None:
         return await interaction.response.send_message(
-            "먼저 음성 채널에 들어가 줘.",
-            ephemeral=True,
+            "먼저 음성 채널에 들어가 줘.", ephemeral=True
+        )
+
+    permissions = voice_channel.permissions_for(interaction.guild.me)
+    missing = []
+    if not permissions.view_channel:
+        missing.append("채널 보기")
+    if not permissions.connect:
+        missing.append("연결")
+    if not permissions.speak:
+        missing.append("말하기")
+    if missing:
+        return await interaction.response.send_message(
+            "봇에게 다음 권한이 없어: " + ", ".join(missing), ephemeral=True
         )
 
     await interaction.response.defer(ephemeral=True, thinking=True)
     audio_path = None
+    stage = "음성 채널 연결"
     try:
+        if not shutil.which("ffmpeg"):
+            raise RuntimeError("FFmpeg를 찾을 수 없어. Codespaces 터미널에서 sudo apt-get install -y ffmpeg 를 실행해 줘.")
+
         voice_client = interaction.guild.voice_client
         if voice_client and voice_client.is_connected():
             if voice_client.is_playing():
@@ -240,14 +253,18 @@ async def join_user_voice_channel(
             if voice_client.channel != voice_channel:
                 await voice_client.move_to(voice_channel)
         else:
-            voice_client = await voice_channel.connect()
+            voice_client = await voice_channel.connect(self_deaf=False)
 
+        stage = "한국어 음성 파일 생성"
         with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as audio_file:
             audio_path = audio_file.name
 
-        tts = edge_tts.Communicate(내용, voice="ko-KR-SunHiNeural")
-        await tts.save(audio_path)
+        tts = edge_tts.Communicate(content, voice="ko-KR-SunHiNeural")
+        await asyncio.wait_for(tts.save(audio_path), timeout=45)
+        if not os.path.exists(audio_path) or os.path.getsize(audio_path) < 1000:
+            raise RuntimeError("생성된 음성 파일이 비어 있거나 너무 작아.")
 
+        stage = "Discord 오디오 재생"
         loop = asyncio.get_running_loop()
         playback_finished = asyncio.Event()
         playback_errors = []
@@ -257,27 +274,30 @@ async def join_user_voice_channel(
                 playback_errors.append(str(error))
             loop.call_soon_threadsafe(playback_finished.set)
 
-        voice_client.play(
-            discord.FFmpegPCMAudio(audio_path),
-            after=after_playback,
+        source = discord.PCMVolumeTransformer(
+            discord.FFmpegPCMAudio(
+                audio_path,
+                before_options="-nostdin",
+                options="-vn",
+            ),
+            volume=1.0,
         )
-        await playback_finished.wait()
+        voice_client.play(source, after=after_playback)
+        await asyncio.wait_for(playback_finished.wait(), timeout=60)
 
         if playback_errors:
             raise RuntimeError(playback_errors[0])
+        await interaction.followup.send("🔊 입력한 문장을 다 읽었어!", ephemeral=True)
 
+    except asyncio.TimeoutError:
         await interaction.followup.send(
-            "🔊 입력한 문장을 다 읽었어!",
-            ephemeral=True,
-        )
-    except discord.Forbidden:
-        await interaction.followup.send(
-            "음성 채널 연결 권한이 없어. 봇에 채널 보기 및 연결 권한을 줘.",
+            f"{stage} 단계에서 시간이 초과됐어. Codespaces 터미널 로그도 확인해 줏.",
             ephemeral=True,
         )
     except Exception as error:
+        print(f"[TTS 오류] 단계={stage}, 유형={type(error).__name__}, 내용={error}")
         await interaction.followup.send(
-            f"음성 변환 또는 재생에 실패했어: {type(error).__name__}: {error}",
+            f"❌ {stage} 단계에서 실패했어.\n오류: {type(error).__name__}: {error}",
             ephemeral=True,
         )
     finally:
@@ -286,85 +306,21 @@ async def join_user_voice_channel(
                 os.remove(audio_path)
             except OSError:
                 pass
+
+
+@bot.tree.command(name="홍서준", description="원하는 문장을 한국어 여성 AI 목소리로 읽기")
+@app_commands.describe(내용="봇이 음성 채널에서 읽을 문장 (최대 300자)")
+async def join_user_voice_channel(
+    interaction: discord.Interaction,
+    내용: app_commands.Range[str, 1, 300],
+):
+    await play_korean_tts(interaction, 내용)
 
 
 @bot.tree.command(name="말하기", description="자연스러운 한국어 여성 AI 목소리로 문장 읽기")
 @app_commands.describe(내용="봇이 음성 채널에서 읽을 문장 (최대 300자)")
 async def speak(interaction: discord.Interaction, 내용: app_commands.Range[str, 1, 300]):
-    if not interaction.guild:
-        return await interaction.response.send_message(
-            "서버 음성 채널에서만 사용할 수 있어.",
-            ephemeral=True,
-        )
-
-    voice_state = getattr(interaction.user, "voice", None)
-    voice_channel = voice_state.channel if voice_state else None
-    if voice_channel is None:
-        return await interaction.response.send_message(
-            "먼저 음성 채널에 들어가 줘.",
-            ephemeral=True,
-        )
-
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    audio_path = None
-    try:
-        voice_client = interaction.guild.voice_client
-        if voice_client and voice_client.is_connected():
-            if voice_client.is_playing():
-                return await interaction.followup.send(
-                    "지금 다른 문장을 읽고 있어. 재생이 끝난 뒤 다시 말해 줘.",
-                    ephemeral=True,
-                )
-            if voice_client.channel != voice_channel:
-                await voice_client.move_to(voice_channel)
-        else:
-            voice_client = await voice_channel.connect()
-
-        # Microsoft Edge의 한국어 여성 신경망 음성으로 MP3를 생성합니다.
-        with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as audio_file:
-            audio_path = audio_file.name
-
-        tts = edge_tts.Communicate(내용, voice="ko-KR-SunHiNeural")
-        await tts.save(audio_path)
-
-        loop = asyncio.get_running_loop()
-        playback_finished = asyncio.Event()
-        playback_errors = []
-
-        def after_playback(error):
-            if error:
-                playback_errors.append(str(error))
-            loop.call_soon_threadsafe(playback_finished.set)
-
-        voice_client.play(
-            discord.FFmpegPCMAudio(audio_path),
-            after=after_playback,
-        )
-        await playback_finished.wait()
-
-        if playback_errors:
-            raise RuntimeError(playback_errors[0])
-
-        await interaction.followup.send(
-            "🔊 문장을 다 읽었어!",
-            ephemeral=True,
-        )
-    except discord.Forbidden:
-        await interaction.followup.send(
-            "음성 채널 연결 권한이 없어. 봇에 채널 보기 및 연결 권한을 줘.",
-            ephemeral=True,
-        )
-    except Exception as error:
-        await interaction.followup.send(
-            f"음성 변환 또는 재생에 실패했어: {type(error).__name__}: {error}",
-            ephemeral=True,
-        )
-    finally:
-        if audio_path and os.path.exists(audio_path):
-            try:
-                os.remove(audio_path)
-            except OSError:
-                pass
+    await play_korean_tts(interaction, 내용)
 
 
 @bot.tree.command(name="내전모집", description="참가 버튼이 있는 롤 내전 모집 메시지 만들기")
