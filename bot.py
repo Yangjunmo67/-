@@ -264,7 +264,12 @@ async def play_korean_tts(interaction: discord.Interaction, content: str):
         if not os.path.exists(audio_path) or os.path.getsize(audio_path) < 1000:
             raise RuntimeError("생성된 음성 파일이 비어 있거나 너무 작아.")
 
-        stage = "Discord 오디오 재생"
+        stage = "Discord 음성 데이터 전송"
+        if not voice_client.is_connected():
+            raise RuntimeError("음성 파일 생성 중 Discord 음성 연결이 끊어졌어. 다시 시도해 줘.")
+        if voice_client.is_playing():
+            voice_client.stop()
+
         loop = asyncio.get_running_loop()
         playback_finished = asyncio.Event()
         playback_errors = []
@@ -274,20 +279,30 @@ async def play_korean_tts(interaction: discord.Interaction, content: str):
                 playback_errors.append(str(error))
             loop.call_soon_threadsafe(playback_finished.set)
 
-        source = discord.PCMVolumeTransformer(
-            discord.FFmpegPCMAudio(
-                audio_path,
-                before_options="-nostdin",
-                options="-vn",
-            ),
-            volume=1.0,
+        # PCM을 discord.py가 다시 인코딩하는 대신 FFmpeg가 Opus로 직접 인코딩해 전송합니다.
+        # Discord 음성 채널에서 사용하는 Opus 프레임 형식으로 출력합니다.
+        source = discord.FFmpegOpusAudio(
+            audio_path,
+            before_options="-nostdin",
+            options="-vn",
+            bitrate=128,
+        )
+        print(
+            f"[TTS 재생 시작] 서버={interaction.guild.id}, "
+            f"채널={voice_client.channel.id if voice_client.channel else '없음'}, "
+            f"연결={voice_client.is_connected()}, "
+            f"파일크기={os.path.getsize(audio_path)} bytes"
         )
         voice_client.play(source, after=after_playback)
         await asyncio.wait_for(playback_finished.wait(), timeout=60)
 
         if playback_errors:
             raise RuntimeError(playback_errors[0])
-        await interaction.followup.send("🔊 입력한 문장을 다 읽었어!", ephemeral=True)
+        print(
+            f"[TTS 재생 종료] 연결={voice_client.is_connected()}, "
+            f"채널={voice_client.channel.id if voice_client.channel else '없음'}"
+        )
+        await interaction.followup.send("🔊 음성 전송이 끝났어. 들리는지 확인해 줘!", ephemeral=True)
 
     except asyncio.TimeoutError:
         await interaction.followup.send(
