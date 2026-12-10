@@ -288,13 +288,19 @@ async def play_korean_tts(interaction: discord.Interaction, content: str):
                 playback_errors.append(str(error))
             loop.call_soon_threadsafe(playback_finished.set)
 
-        # PCM을 discord.py가 다시 인코딩하는 대신 FFmpeg가 Opus로 직접 인코딩해 전송합니다.
-        # Discord 음성 채널에서 사용하는 Opus 프레임 형식으로 출력합니다.
-        source = discord.FFmpegOpusAudio(
-            audio_path,
-            before_options="-nostdin",
-            options="-vn",
-            bitrate=128,
+        # PCM 오디오를 discord.py의 Opus 인코더로 인코딩해 전송합니다.
+        if not discord.opus.is_loaded():
+            raise RuntimeError(
+                "Opus 라이브러리가 로드되지 않았어. "
+                "터미널에서 sudo apt-get install -y libopus0 를 실행한 뒤 봇을 재시작해 줘."
+            )
+        source = discord.PCMVolumeTransformer(
+            discord.FFmpegPCMAudio(
+                audio_path,
+                before_options="-nostdin",
+                options="-vn",
+            ),
+            volume=1.0,
         )
         print(
             f"[TTS 재생 시작] 서버={interaction.guild.id}, "
