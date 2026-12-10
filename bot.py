@@ -204,6 +204,51 @@ async def show_bot_avatar(interaction: discord.Interaction):
     await interaction.response.send_message(embed=embed)
 
 
+@bot.tree.command(name="홍서준", description="명령어를 입력한 사람의 음성 채널에 봇 접속")
+async def join_user_voice_channel(interaction: discord.Interaction):
+    if not interaction.guild:
+        return await interaction.response.send_message(
+            "서버의 음성 채널에서만 사용할 수 있어.",
+            ephemeral=True,
+        )
+
+    voice_state = getattr(interaction.user, "voice", None)
+    voice_channel = voice_state.channel if voice_state else None
+    if voice_channel is None:
+        return await interaction.response.send_message(
+            "먼저 음성 채널에 들어간 다음 명령어를 사용해 줘.",
+            ephemeral=True,
+        )
+
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        voice_client = interaction.guild.voice_client
+        if voice_client and voice_client.is_connected():
+            await voice_client.move_to(voice_channel)
+        else:
+            await voice_channel.connect()
+
+        await interaction.followup.send(
+            f"🔊 {voice_channel.mention} 채널에 접속했어!",
+            ephemeral=True,
+        )
+    except discord.Forbidden:
+        await interaction.followup.send(
+            "해당 음성 채널에 접속할 권한이 없어. 봇에 채널 보기 및 연결 권한을 부여해 줘.",
+            ephemeral=True,
+        )
+    except discord.ClientException as error:
+        await interaction.followup.send(
+            f"음성 채널 접속에 실패했어: {error}",
+            ephemeral=True,
+        )
+    except discord.HTTPException:
+        await interaction.followup.send(
+            "디스코드 연결 오류로 음성 채널에 접속하지 못했어. 잠시 후 다시 시도해 줘.",
+            ephemeral=True,
+        )
+
+
 @bot.tree.command(name="내전모집", description="참가 버튼이 있는 롤 내전 모집 메시지 만들기")
 async def recruit(interaction: discord.Interaction):
     if not interaction.guild:
