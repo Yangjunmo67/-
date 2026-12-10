@@ -207,11 +207,15 @@ async def show_bot_avatar(interaction: discord.Interaction):
     await interaction.response.send_message(embed=embed)
 
 
-@bot.tree.command(name="홍서준", description="명령어를 입력한 사람의 음성 채널에 봇 접속")
-async def join_user_voice_channel(interaction: discord.Interaction):
+@bot.tree.command(name="홍서준", description="원하는 문장을 한국어 여성 AI 목소리로 읽기")
+@app_commands.describe(내용="봇이 음성 채널에서 읽을 문장 (최대 300자)")
+async def join_user_voice_channel(
+    interaction: discord.Interaction,
+    내용: app_commands.Range[str, 1, 300],
+):
     if not interaction.guild:
         return await interaction.response.send_message(
-            "서버의 음성 채널에서만 사용할 수 있어.",
+            "서버 음성 채널에서만 사용할 수 있어.",
             ephemeral=True,
         )
 
@@ -219,37 +223,69 @@ async def join_user_voice_channel(interaction: discord.Interaction):
     voice_channel = voice_state.channel if voice_state else None
     if voice_channel is None:
         return await interaction.response.send_message(
-            "먼저 음성 채널에 들어간 다음 명령어를 사용해 줘.",
+            "먼저 음성 채널에 들어가 줘.",
             ephemeral=True,
         )
 
     await interaction.response.defer(ephemeral=True, thinking=True)
+    audio_path = None
     try:
         voice_client = interaction.guild.voice_client
         if voice_client and voice_client.is_connected():
-            await voice_client.move_to(voice_channel)
+            if voice_client.is_playing():
+                return await interaction.followup.send(
+                    "지금 다른 음성을 재생 중이야. 끝난 뒤 다시 시도해 줘.",
+                    ephemeral=True,
+                )
+            if voice_client.channel != voice_channel:
+                await voice_client.move_to(voice_channel)
         else:
-            await voice_channel.connect()
+            voice_client = await voice_channel.connect()
+
+        with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as audio_file:
+            audio_path = audio_file.name
+
+        tts = edge_tts.Communicate(내용, voice="ko-KR-SunHiNeural")
+        await tts.save(audio_path)
+
+        loop = asyncio.get_running_loop()
+        playback_finished = asyncio.Event()
+        playback_errors = []
+
+        def after_playback(error):
+            if error:
+                playback_errors.append(str(error))
+            loop.call_soon_threadsafe(playback_finished.set)
+
+        voice_client.play(
+            discord.FFmpegPCMAudio(audio_path),
+            after=after_playback,
+        )
+        await playback_finished.wait()
+
+        if playback_errors:
+            raise RuntimeError(playback_errors[0])
 
         await interaction.followup.send(
-            f"🔊 {voice_channel.mention} 채널에 접속했어!",
+            "🔊 입력한 문장을 다 읽었어!",
             ephemeral=True,
         )
     except discord.Forbidden:
         await interaction.followup.send(
-            "해당 음성 채널에 접속할 권한이 없어. 봇에 채널 보기 및 연결 권한을 부여해 줘.",
+            "음성 채널 연결 권한이 없어. 봇에 채널 보기 및 연결 권한을 줘.",
             ephemeral=True,
         )
-    except discord.ClientException as error:
+    except Exception as error:
         await interaction.followup.send(
-            f"음성 채널 접속에 실패했어: {error}",
+            f"음성 변환 또는 재생에 실패했어: {type(error).__name__}: {error}",
             ephemeral=True,
         )
-    except discord.HTTPException:
-        await interaction.followup.send(
-            "디스코드 연결 오류로 음성 채널에 접속하지 못했어. 잠시 후 다시 시도해 줘.",
-            ephemeral=True,
-        )
+    finally:
+        if audio_path and os.path.exists(audio_path):
+            try:
+                os.remove(audio_path)
+            except OSError:
+                pass
 
 
 @bot.tree.command(name="말하기", description="자연스러운 한국어 여성 AI 목소리로 문장 읽기")
