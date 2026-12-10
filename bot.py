@@ -188,6 +188,16 @@ async def on_ready():
             bot.add_view(RecruitmentView(guild_id), message_id=int(message_id))
             registered_recruitment_views.add(message_id)
 
+    # discord.py는 Opus 라이브러리를 자동으로 로드하지 않으므로 명시적으로 불러옵니다.
+    opus_load_error = None
+    if not discord.opus.is_loaded():
+        for opus_library in ("libopus.so.0", "libopus.so", "opus"):
+            try:
+                discord.opus.load_opus(opus_library)
+                break
+            except Exception as error:
+                opus_load_error = f"{opus_library}: {type(error).__name__}: {error}"
+
     try:
         import davey
         davey_status = "설치됨"
@@ -195,7 +205,8 @@ async def on_ready():
         davey_status = f"가져오기 실패: {type(error).__name__}: {error}"
     print(
         f"[음성 환경 진단] discord.py={discord.__version__}, "
-        f"Opus 로드={discord.opus.is_loaded()}, davey={davey_status}"
+        f"Opus 로드={discord.opus.is_loaded()}, "
+        f"Opus 오류={opus_load_error or '없음'}, davey={davey_status}"
     )
     print("봇이 실행 중입니다.")
 
@@ -288,14 +299,20 @@ async def play_korean_tts(interaction: discord.Interaction, content: str):
                 playback_errors.append(str(error))
             loop.call_soon_threadsafe(playback_finished.set)
 
-        # 시스템 Opus 라이브러리 로드에 의존하지 않도록 FFmpeg에서 Opus로 직접 인코딩합니다.
-        # discord.py는 이미 Opus로 인코딩된 소스를 그대로 음성 채널로 전송합니다.
-        source = discord.FFmpegOpusAudio(
-            audio_path,
-            codec="libopus",
-            bitrate=128,
-            before_options="-nostdin",
-            options="-vn",
+        # 시스템 Opus 라이브러리로 PCM을 Opus 인코딩합니다.
+        if not discord.opus.is_loaded():
+            raise RuntimeError(
+                "Opus 라이브러리를 불러오지 못했어. "
+                "터미널에서 sudo apt-get install -y libopus0 를 실행하고 다시 시작해 줘."
+            )
+        source = discord.PCMVolumeTransformer(
+            discord.FFmpegPCMAudio(
+                audio_path,
+                executable=shutil.which("ffmpeg"),
+                before_options="-nostdin",
+                options="-vn",
+            ),
+            volume=1.0,
         )
         print(
             f"[TTS 재생 시작] 서버={interaction.guild.id}, "
