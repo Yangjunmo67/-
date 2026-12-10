@@ -188,6 +188,15 @@ async def on_ready():
             bot.add_view(RecruitmentView(guild_id), message_id=int(message_id))
             registered_recruitment_views.add(message_id)
 
+    try:
+        import davey
+        davey_status = "설치됨"
+    except Exception as error:
+        davey_status = f"가져오기 실패: {type(error).__name__}: {error}"
+    print(
+        f"[음성 환경 진단] discord.py={discord.__version__}, "
+        f"Opus 로드={discord.opus.is_loaded()}, davey={davey_status}"
+    )
     print("봇이 실행 중입니다.")
 
 
